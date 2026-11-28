@@ -94,5 +94,5 @@ def test_old_framing_all_flag_still_works(tmp_path, monkeypatch):
 def test_version_is_1_6():
     import clipstudio
 
-    assert clipstudio.__version__ == "1.6.0"
+    assert clipstudio.__version__ == "1.6.1"
     assert json.dumps(clipstudio.__version__)

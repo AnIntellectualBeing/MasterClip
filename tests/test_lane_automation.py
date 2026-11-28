@@ -200,17 +200,17 @@ def test_update_version_compare():
     assert updates.parse_version("MasterClip 1.6") == (1, 6, 0)
 
 
-def test_update_check_asks_github_once_a_day(tmp_path, monkeypatch):
+def test_update_check_asks_our_server_once_a_day(tmp_path, monkeypatch):
     monkeypatch.delenv("CLIPSTUDIO_NO_UPDATE_CHECK", raising=False)
     clock = Clock()
     calls = []
 
     def fetch():
         calls.append(1)
-        return {"tag_name": "v1.6.0", "html_url": "https://github.com/AnIntellectualBeing/MasterClip/releases/tag/v1.6.0", "body": "new"}
+        return {"tag_name": "v1.6.0", "html_url": updates.PAGE, "body": "new"}
 
     first = updates.check(tmp_path, "1.5.0", fetch=fetch, now=clock)
-    assert first["available"] and first["latest"] == "1.6.0" and first["url"].endswith("v1.6.0")
+    assert first["available"] and first["latest"] == "1.6.0" and first["url"] == updates.PAGE
     clock.t += 3600
     updates.check(tmp_path, "1.5.0", fetch=fetch, now=clock)
     assert len(calls) == 1  # cached
@@ -230,6 +230,16 @@ def test_update_check_offline_and_foreign_links(tmp_path, monkeypatch):
     assert out["available"] is False
     evil = updates.check(tmp_path / "b", "1.5.0", fetch=lambda: {"tag_name": "9.0", "html_url": "https://evil.example/x"}, now=Clock())
     assert evil["url"] == updates.PAGE
+
+
+def test_updates_never_send_buyers_to_github_or_a_lookalike_host(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLIPSTUDIO_NO_UPDATE_CHECK", raising=False)
+    assert updates.API.startswith("https://masterprompt.anintellectualcompany.com/")
+    assert "github" not in updates.PAGE.lower()
+    for i, url in enumerate(["https://github.com/AnIntellectualBeing/MasterClip/releases/latest",
+                             "https://masterprompt.anintellectualcompany.com.evil.example/"]):
+        out = updates.check(tmp_path / str(i), "1.5.0", fetch=lambda: {"tag_name": "1.6.1", "html_url": url}, now=Clock())
+        assert out["url"] == updates.PAGE
 
 
 # ---------------- creators ----------------

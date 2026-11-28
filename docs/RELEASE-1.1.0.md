@@ -10,7 +10,7 @@ Download **MasterClipSetup.exe**, install it, then open **MasterClip** from the 
 - **Format routing:** vertical clips default to Instagram Reels + YouTube Shorts. Long/16:9 clips and long-video compilations go to YouTube only. Configure destinations in Posting setup.
 - **HD / Full HD / 4K:** select source-download and export resolution for files and past streams. 4K needs sufficient source detail; cropping and low-resolution footage can require scaling. Live capture stays light.
 
-This Windows release is **unsigned**. Read [Windows installation help](https://github.com/AnIntellectualBeing/MasterClip/blob/main/docs/WINDOWS-HELP.md) if SmartScreen appears. Some Windows configurations block unsigned apps without an override. Support: **anintellectualcompany.contact@gmail.com**.
+This Windows release is **unsigned**. Read [Windows installation help](https://masterprompt.anintellectualcompany.com/MasterClipTool/download-ready) if SmartScreen appears. Some Windows configurations block unsigned apps without an override. Support: **anintellectualcompany.contact@gmail.com**.
 
 Keep the PC and at least one MasterClip window running for capture, processing and local retries. Zernio can publish posts that have already been successfully scheduled after the app closes.
 

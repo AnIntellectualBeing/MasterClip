@@ -1,6 +1,6 @@
 # Installing MasterClip on Windows
 
-Download the installer from [official releases](https://github.com/AnIntellectualBeing/MasterClip/releases). Install it, then open MasterClip from the Start menu. Python and FFmpeg are bundled.
+Download the installer from [official releases](https://masterprompt.anintellectualcompany.com/MasterClipTool/download-ready). Install it, then open MasterClip from the Start menu. Python and FFmpeg are bundled.
 
 This release is unsigned. If Windows shows **Windows protected your PC**, confirm the download came from the official release or company page. If you trust it and the option is available, choose **More info → Run anyway**.
 

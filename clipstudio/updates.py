@@ -1,9 +1,4 @@
-"""Is there a newer MasterClip? Asks GitHub at most once a day, never installs anything.
-
-The only thing sent is a plain request for the latest public release of
-AnIntellectualBeing/MasterClip. The answer is kept in update-check.json so the app asks again
-only after a day. The buyer sees a banner with a Download button that opens the release page.
-"""
+"""Check our own release service once a day; updates never install automatically."""
 
 from __future__ import annotations
 
@@ -14,10 +9,10 @@ import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
 
-REPO = "AnIntellectualBeing/MasterClip"
-API = f"https://api.github.com/repos/{REPO}/releases/latest"
-PAGE = f"https://github.com/{REPO}/releases/latest"
+API = "https://masterprompt.anintellectualcompany.com/api/masterclip/release"
+PAGE = "https://masterprompt.anintellectualcompany.com/MasterClipTool/download-ready"
 EVERY = 24 * 3600
 
 
@@ -35,7 +30,7 @@ def is_newer(latest: str, current: str) -> bool:
 
 
 def _fetch() -> dict:
-    request = Request(API, headers={"Accept": "application/vnd.github+json", "User-Agent": "MasterClip-update-check"})
+    request = Request(API, headers={"Accept": "application/json", "User-Agent": "MasterClip-update-check"})
     with urlopen(request, timeout=8) as response:
         return json.loads(response.read(1024 * 1024).decode("utf-8"))
 
@@ -66,7 +61,8 @@ def check(root: Path, current: str, fetch=_fetch, now=time.time, force=False) ->
             pass
     latest = str(cached.get("latest") or "")
     url = str(cached.get("url") or PAGE)
-    if not url.startswith(f"https://github.com/{REPO}/"):
-        url = PAGE  # only ever send the buyer to our own release page
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or parsed.netloc not in {"masterprompt.anintellectualcompany.com", "anintellectualcompany.com"}:
+        url = PAGE
     return {"available": is_newer(latest, current), "latest": latest.lstrip("vV"), "current": current,
             "url": url, "notes": str(cached.get("notes") or ""), "checked": cached.get("checked")}
