@@ -1,6 +1,7 @@
 from __future__ import annotations
 import importlib.util
 import json
+import logging
 import math
 import os
 import shutil
@@ -18,7 +19,7 @@ from . import overlays as _overlays
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, field_validator
-from . import storage
+from . import files, storage, ytauth
 from . import campaigns as camp
 from .jobs import JobStore, ACTIVE
 from .mytemplates import MyCaptionStyles, MyTemplates
@@ -63,8 +64,11 @@ _overlays.set_asset_dir(store.root / "brand")
 
 @asynccontextmanager
 async def lifespan(app):
-    poster.recover()
-    poster.kick()
+    try:
+        poster.recover()
+        poster.kick()
+    except OSError:  # a locked posting file must never stop the app from opening
+        logging.exception("couldn't restore the posting queue; it is tried again at the next post")
     from . import automation_api
 
     automation_api.on_start()  # Creators watch resumes only if the buyer added creators
@@ -1399,6 +1403,36 @@ def open_logs():
     return dict(folder=str(folder))
 
 
+class YouTubeSignIn(BaseModel):
+    mode: Literal["off", "firefox", "file"]
+    cookies: str | None = Field(default=None, max_length=2_000_000)
+
+
+def _youtube_signin_info():
+    return dict(mode=ytauth.mode(), firefox=ytauth.has_firefox())
+
+
+@app.get("/api/youtube-signin")
+def get_youtube_signin():
+    return _youtube_signin_info()
+
+
+@app.post("/api/youtube-signin")
+def set_youtube_signin(body: YouTubeSignIn):
+    try:
+        if body.mode == "firefox":
+            ytauth.use_firefox()
+        elif body.mode == "file":
+            ytauth.use_cookies(body.cookies or "")
+        else:
+            ytauth.turn_off()
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except OSError:
+        raise HTTPException(500, "The sign-in couldn't be saved. Try again.")
+    return _youtube_signin_info()
+
+
 class StorageRequest(BaseModel):
     folder: str | None = None
 
@@ -1794,9 +1828,7 @@ def save_captions(ident, options: CaptionsRequest):
             # Edited in the caption editor: word timing kept when the words still match.
             final.append(clean_edited(cue))
         final.sort(key=lambda c: c["start"])
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(final, ensure_ascii=False), encoding="utf-8")
-        temporary.replace(path)
+        files.write_text(path, json.dumps(final, ensure_ascii=False))
         return store.update(
             ident,
             caption_revision=job.get("caption_revision", 0) + 1,
@@ -1913,9 +1945,7 @@ def _transcript(ident) -> list:
 
 def _write_transcript(ident, segments) -> None:
     path = store.folder(ident) / "transcript.json"
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(segments, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(path)
+    files.write_text(path, json.dumps(segments, ensure_ascii=False))
 
 
 @app.get("/api/jobs/{ident}/captions/export")

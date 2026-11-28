@@ -13,6 +13,8 @@ import shutil
 import uuid
 from pathlib import Path
 
+from . import files
+
 WORK_NAME = "MasterClip work files"
 # A 30-minute 1080p section plus renders needs roughly this much room.
 MIN_FREE_BYTES = 2 * 1024**3
@@ -37,9 +39,7 @@ def load() -> dict:
 def save(data: dict) -> None:
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    files.write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def chosen_folder() -> Path | None:

@@ -21,6 +21,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -153,6 +154,31 @@ def wait_until_ready(url: str, seconds: float = 30) -> bool:
     return False
 
 
+@contextmanager
+def one_start_at_a_time(seconds: int = 60):
+    """Double-clicking the icon several times used to start several engines fighting over the same
+    files. Now the others wait until the first engine answers, then use it."""
+    if os.name != "nt":
+        yield
+        return
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel.ReleaseMutex.argtypes = [ctypes.c_void_p]
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.CreateMutexW(None, False, "Local\\MasterClip-starting")
+    # 0 = got it, 0x80 = the holder died, so it is ours now.
+    owned = bool(handle) and kernel.WaitForSingleObject(handle, seconds * 1000) in (0, 0x80)
+    try:
+        yield
+    finally:
+        if owned:
+            kernel.ReleaseMutex(handle)
+        if handle:
+            kernel.CloseHandle(handle)
+
+
 def keep_awake(on: bool):
     if os.name == "nt":
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
@@ -245,13 +271,16 @@ def main():
     port = int(settings().get("port", 8766))
     url = f"http://127.0.0.1:{port}"
     server = None
-    if not running_studio(url):
-        port = free_port(port)
-        url = f"http://127.0.0.1:{port}"
-        server, _ = start_engine(port)
-        if not wait_until_ready(url):
-            show_error("MasterClip couldn't start. Please restart your computer and try again.\n\nDetails are in " + str(folder / "app.log"))
-            return 1
+    started = True
+    with one_start_at_a_time():
+        if not running_studio(url):
+            port = free_port(port)
+            url = f"http://127.0.0.1:{port}"
+            server, _ = start_engine(port)
+            started = wait_until_ready(url)
+    if not started:
+        show_error("MasterClip couldn't start. Please restart your computer and try again.\n\nDetails are in " + str(folder / "app.log"))
+        return 1
     logging.info("Clip Studio engine at %s", url)
     keep_awake(True)
     try:

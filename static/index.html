@@ -45,6 +45,7 @@
         <div id="moreMenu" class="more-pop" role="menu" hidden>
           <button id="newWindow" class="more-item" type="button" role="menuitem"><b>＋ New window</b><small>Clip another stream at the same time</small></button>
           <button id="openStorage" class="more-item" type="button" role="menuitem"><b>📁 Save folder <i id="storageDot" class="dot" hidden></i></b><small>Where clips and downloads go</small></button>
+          <button id="openYouTube" class="more-item" type="button" role="menuitem"><b>🔑 YouTube sign-in</b><small>If YouTube asks you to sign in</small></button>
           <span id="moreSlot" hidden></span>
           <a class="more-item" href="/help" target="_blank" rel="noopener" role="menuitem"><b>❓ Help</b><small>How MasterClip works</small></a>
         </div>
@@ -691,6 +692,29 @@
         <div class="row-between">
           <button id="storageCancel" class="ghost" type="button">Cancel</button>
           <button id="storageSave" class="primary big" type="button">Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="youtubeDlg" class="editor" hidden role="dialog" aria-modal="true" aria-labelledby="youtubeTitle">
+    <div class="editor-shell sched-shell">
+      <header class="editor-top">
+        <strong id="youtubeTitle">YouTube sign-in</strong>
+        <button id="youtubeClose" class="ghost" type="button" aria-label="Close">✕</button>
+      </header>
+      <div class="sched-body">
+        <p class="muted">You only need this when YouTube asks for a sign-in check. Use a <b>spare Google account</b>: YouTube can limit an account that downloads a lot.</p>
+        <p id="youtubeNow" class="hint" role="status"></p>
+        <p><b>Easiest: Firefox.</b> Install Firefox, sign in to youtube.com in it, then press this.</p>
+        <button id="youtubeFirefox" class="primary" type="button">Use my Firefox sign-in</button>
+        <p><b>Or import a cookies.txt file</b> exported from youtube.com while signed in (Netscape format). Treat that file like a password.</p>
+        <button id="youtubePick" class="ghost" type="button">Import cookies.txt…</button>
+        <input type="file" id="youtubeFile" accept=".txt,text/plain" hidden>
+        <p id="youtubeMsg" class="hint" role="alert" style="color:#c0392b;font-weight:600"></p>
+        <div class="row-between">
+          <button id="youtubeOff" class="ghost" type="button">Turn off and forget it</button>
+          <button id="youtubeDone" class="ghost" type="button">Done</button>
         </div>
       </div>
     </div>

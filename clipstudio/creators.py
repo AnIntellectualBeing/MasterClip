@@ -25,6 +25,8 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
+from . import files
+
 CHECK_EVERY = 60
 CAP_SECONDS = 3 * 3600
 PAUSE_SECONDS = 30 * 60
@@ -78,9 +80,7 @@ class Creators:
 
     def _save(self, items):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(self.path)
+        files.write_text(self.path, json.dumps(items, ensure_ascii=False, indent=1))
 
     def get(self, ident: str) -> dict | None:
         return next((c for c in self.all() if c["id"] == ident), None)

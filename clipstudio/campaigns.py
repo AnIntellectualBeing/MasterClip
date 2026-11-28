@@ -8,6 +8,8 @@ import time
 import uuid
 from pathlib import Path
 
+from . import files
+
 FEED_URL = os.environ.get("CLIPSTUDIO_CAMPAIGNS_URL", "https://anintellectualcompany.com/campaigns.json")
 FEED_TIMEOUT = 8
 SEED = Path(__file__).resolve().parent.parent / "static" / "campaigns-seed.json"
@@ -24,9 +26,7 @@ def _read(path: Path):
 def _write(path: Path, data) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    files.write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def _num(value):

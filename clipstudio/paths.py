@@ -36,4 +36,6 @@ def ytdlp_base() -> list[str]:
         runtime = "deno"
     else:
         runtime = "node"
-    return command + ["--js-runtimes", runtime]
+    from . import ytauth
+
+    return command + ["--js-runtimes", runtime, *ytauth.args()]

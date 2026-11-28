@@ -776,6 +776,9 @@ function showFailed(message) {
     buttons.push(el("button", { class: "ghost small", type: "button", text: "📁 Use a file from my PC",
       onclick: () => { box.hidden = true; $("#makeBox").hidden = false; go(1); $("#fileInput").click(); } }));
   }
+  if (/sign-in check|sign-in file|firefox sign-in/i.test(String(message))) {
+    buttons.unshift(el("button", { class: "primary small", type: "button", text: "🔑 YouTube sign-in", onclick: () => youtubeUi.open() }));
+  }
   const tip = download
     ? el("p", { class: "muted small-print", text: "If the site keeps blocking the download, save the video to your PC (for example from your own channel's dashboard) and use it as a file. Captions are then made on this PC." })
     : null;
@@ -952,6 +955,41 @@ $("#saveAll").addEventListener("click", async () => {
     toast(`Saved ${r.files.length} clips to ${r.folder}`);
   } catch (err) { notice(err.message); }
 });
+// ---- YouTube sign-in (only for YouTube's "confirm you're not a bot" check) ----
+const youtubeUi = {
+  paint(info) {
+    $("#youtubeNow").textContent = info.mode === "firefox" ? "✅ On: using your Firefox sign-in."
+      : info.mode === "file" ? "✅ On: using your imported cookies.txt." : "Off.";
+    $("#youtubeOff").hidden = info.mode === "off";
+  },
+  async open() {
+    $("#youtubeMsg").textContent = "";
+    $("#youtubeDlg").hidden = false;
+    try { this.paint(await api("/api/youtube-signin")); } catch (err) { $("#youtubeMsg").textContent = err.message; }
+  },
+  close() { $("#youtubeDlg").hidden = true; },
+  async set(mode, cookies) {
+    $("#youtubeMsg").textContent = "";
+    try {
+      this.paint(await api("/api/youtube-signin", { method: "POST", body: { mode, cookies } }));
+      toast(mode === "off" ? "YouTube sign-in turned off" : "YouTube sign-in is on. Try your video again.");
+    } catch (err) { $("#youtubeMsg").textContent = err.message; }
+  },
+};
+$("#openYouTube").addEventListener("click", () => youtubeUi.open());
+$("#youtubeClose").addEventListener("click", () => youtubeUi.close());
+$("#youtubeDone").addEventListener("click", () => youtubeUi.close());
+$("#youtubeFirefox").addEventListener("click", () => youtubeUi.set("firefox"));
+$("#youtubeOff").addEventListener("click", () => youtubeUi.set("off"));
+$("#youtubePick").addEventListener("click", () => $("#youtubeFile").click());
+$("#youtubeFile").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  if (file.size > 1500000) { $("#youtubeMsg").textContent = "That file is too big to be a cookies.txt."; return; }
+  youtubeUi.set("file", await file.text());
+});
+
 // ---- Save folder (clips + downloads can live on another drive) ----
 const storageUi = {
   info: null,

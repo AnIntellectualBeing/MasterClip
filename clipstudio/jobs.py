@@ -6,6 +6,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import files
+
 ACTIVE = {"queued", "importing", "transcribing", "analyzing", "rendering", "live"}
 
 
@@ -78,14 +80,12 @@ class JobStore:
         with self.lock:
             self.jobs[ident].update(values)
             path = self.folder(ident) / "job.json"
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(
+            files.write_text(
+                path,
                 json.dumps(
                     self.jobs[ident], ensure_ascii=False, indent=2, allow_nan=False
                 ),
-                encoding="utf-8",
             )
-            tmp.replace(path)
             return copy.deepcopy(self.jobs[ident])
 
     def get(self, ident):

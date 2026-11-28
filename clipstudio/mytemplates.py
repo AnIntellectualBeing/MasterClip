@@ -7,6 +7,7 @@ import threading
 import uuid
 from pathlib import Path
 
+from . import files
 from .design import CAM_LAYOUTS, CaptionStyle, Design
 
 MAX_TEMPLATES = 60
@@ -29,9 +30,7 @@ class MyCaptionStyles:
 
     def _write(self, items) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        part = self.path.with_suffix(".part")
-        part.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
-        part.replace(self.path)
+        files.write_text(self.path, json.dumps(items, ensure_ascii=False, indent=1))
 
     def add(self, name: str, caption: dict) -> dict:
         name = " ".join(str(name or "").split())[:40]
@@ -72,9 +71,7 @@ class MyTemplates:
 
     def _write(self, items: list[dict]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        part = self.path.with_suffix(".part")
-        part.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
-        part.replace(self.path)
+        files.write_text(self.path, json.dumps(items, ensure_ascii=False, indent=1))
 
     @staticmethod
     def _clean(name: str, design: dict, kind: str) -> tuple[str, dict, str]:

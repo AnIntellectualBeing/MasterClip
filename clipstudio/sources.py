@@ -74,6 +74,10 @@ def child_env() -> dict:
 
 
 _FRIENDLY = (
+    (("could not find firefox cookies database", "could not copy firefox"),
+     "MasterClip couldn't read your Firefox sign-in. Open Firefox, sign in to YouTube, then try again."),
+    (("netscape format cookies",),
+     "The saved YouTube sign-in file is damaged. Open More ▾ → YouTube sign-in and import it again."),
     (("no space left", "errno 28", "not enough space", "disk is full", "winerror 112", "there is not enough space"),
      "Your disk is full, so the video couldn't be saved. Click \U0001f4c1 Save folder at the top and pick another drive (like D:), or free some space."),
     (("permission denied", "winerror 5", "access is denied"),
@@ -85,7 +89,7 @@ _FRIENDLY = (
     (("video unavailable", "has been removed", "does not exist", "http error 404"), "That video doesn't exist any more. Check the link."),
     (("unsupported url", "no suitable extractor", "is not a valid url"), "That link isn't a video page we can open. Paste a YouTube, Twitch or Kick video or stream link."),
     (("premieres in", "will begin in", "this live event will begin"), "This stream hasn't started yet. Try again once it's live."),
-    (("sign in to confirm you", "not a bot"), "YouTube is asking for a sign-in check right now. Wait a few minutes and try again."),
+    (("sign in to confirm you", "not a bot"), "YouTube is asking for a sign-in check. Open More ▾ → YouTube sign-in, connect it (or connect it again), then try again."),
     (("timed out", "unable to download webpage", "getaddrinfo", "connection", "network"), "We couldn't reach the video site. Check your internet and try again."),
     (("http error 429", "too many requests"), "The video site is busy (too many requests). Wait a few minutes and try again."),
 )

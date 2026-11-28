@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import vault
+from . import files, vault
 from .zernio import PLATFORMS, Zernio, ZernioError
 
 KEY_NAME = "zernio_api_key"
@@ -189,15 +189,12 @@ class Poster:
     # ---- storage ----
     def _read(self, name, default):
         try:
-            return json.loads((self.root / name).read_text(encoding="utf-8"))
+            return json.loads(files.read_text(self.root / name))
         except (OSError, ValueError):
             return default
 
     def _write(self, name, data):
-        path = self.root / name
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        files.write_text(self.root / name, json.dumps(data, ensure_ascii=False, indent=2))
 
     def settings(self) -> dict:
         return clean_settings(self._read("posting.json", {}))
@@ -495,10 +492,11 @@ class Poster:
         """An interrupted request reuses its durable key to reconcile instead of duplicating a post."""
         with self.lock:
             items = self.queue()
-            for item in items:
-                if item["status"] == "uploading":
-                    item["status"] = "waiting"
-            self._save_queue(items)
+            stuck = [item for item in items if item["status"] == "uploading"]
+            for item in stuck:
+                item["status"] = "waiting"
+            if stuck:
+                self._save_queue(items)
 
     def kick(self):
         with self.lock:
