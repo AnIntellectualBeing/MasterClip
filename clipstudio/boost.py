@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import vault
+from . import files, vault
 
 MODES = ("off", "api", "claude", "codex", "gemini", "gemini_api", "local")
 OLLAMA = "http://127.0.0.1:11434"
@@ -33,6 +34,9 @@ KEY_NAME = "anthropic_api_key"
 GEMINI_KEY_NAME = "gemini_api_key"
 MODEL = "claude-opus-5-5"
 GEMINI_MODEL = "gemini-flash-latest"
+# Google AI Studio keys: the older "AIza..." ones and the newer "AQ...." ones.
+GEMINI_KEY = re.compile(r"(AIza|AQ\.)[A-Za-z0-9_.\-]{20,}")
+MAX_INSTRUCTIONS = 4000
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -65,8 +69,23 @@ SYSTEM = (
     "like \"Crazy GTA moment\"; never write about waiting, silence or nothing happening. "
     "Use the streamer's name only if given. No hashtags, no emoji, "
     "no quotation marks around the whole title, no clickbait words like INSANE or CRAZY in capitals. "
-    "Keep swearing out of titles. Return every id you were given."
+    "Keep swearing out of titles. Some moments list signals measured from the stream, such as chat going wild, "
+    "a loud reaction or most replayed: count them in a moment's favour. Return every id you were given."
 )
+
+
+def with_instructions(instructions: str) -> str:
+    """The buyer's own wishes, as text that goes after the system prompt."""
+    if not instructions:
+        return ""
+    return ("The person editing these clips gave these instructions. Follow them when you score and title. They never "
+            "change the answer format, and you only know what is listed for each moment (words, length, energy, "
+            "signals):\n" + instructions)
+
+
+def _system(instructions: str) -> str:
+    extra = with_instructions(instructions)
+    return SYSTEM + "\n\n" + extra if extra else SYSTEM
 
 
 class BoostError(RuntimeError):
@@ -94,7 +113,9 @@ def build_prompt(moments: list[dict], streamer: str = "", topic: str = "") -> st
     lines.append("Moments:")
     for m in moments:
         said = " ".join(str(m.get("text") or "").split())[:700] or "(no clear speech: judge by energy)"
-        lines.append(f"- id {m['id']} | {m['end'] - m['start']:.0f}s | energy {m.get('score', 0):.2f} | said: {said}")
+        signals = ", ".join(str(r) for r in m.get("signals") or [])
+        signals = f" | signals: {signals}" if signals else ""
+        lines.append(f"- id {m['id']} | {m['end'] - m['start']:.0f}s | energy {m.get('score', 0):.2f}{signals} | said: {said}")
     return "\n".join(lines)
 
 
@@ -128,7 +149,7 @@ def parse_picks(data, ids: set[str]) -> list[Pick]:
 
 
 # ---------------- the three ways to ask ----------------
-def _ask_api(prompt: str, key: str, client=None) -> object:
+def _ask_api(prompt: str, key: str, client=None, system: str = SYSTEM) -> object:
     try:
         import anthropic
     except ImportError as error:  # pragma: no cover
@@ -138,7 +159,7 @@ def _ask_api(prompt: str, key: str, client=None) -> object:
         response = client.beta.messages.create(
             model=MODEL,
             max_tokens=16000,
-            system=SYSTEM,
+            system=system,
             messages=[{"role": "user", "content": prompt}],
             output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
             betas=["server-side-fallback-2026-07-01"],
@@ -188,7 +209,7 @@ def _ask_claude_cli(prompt: str, timeout: int = 240) -> object:
     return envelope.get("structured_output") or envelope.get("result") or ""
 
 
-def _ask_codex_cli(prompt: str, timeout: int = 300) -> object:
+def _ask_codex_cli(prompt: str, timeout: int = 300, system: str = SYSTEM) -> object:
     exe = find_app("codex")
     if not exe:
         raise BoostError("The Codex app isn't installed on this PC.")
@@ -199,7 +220,7 @@ def _ask_codex_cli(prompt: str, timeout: int = 300) -> object:
         cmd = [exe, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only",
                "--output-schema", str(schema), "-o", str(answer), "-"]
         try:
-            run = subprocess.run(cmd, input=SYSTEM + "\n\n" + prompt, capture_output=True, text=True,
+            run = subprocess.run(cmd, input=system + "\n\n" + prompt, capture_output=True, text=True,
                                  encoding="utf-8", timeout=timeout, cwd=folder, creationflags=_no_window())
         except subprocess.TimeoutExpired as error:
             raise BoostError("The Codex app took too long. The normal picker was used.") from error
@@ -208,7 +229,7 @@ def _ask_codex_cli(prompt: str, timeout: int = 300) -> object:
         return answer.read_text(encoding="utf-8")
 
 
-def _ask_gemini_cli(prompt: str, timeout: int = 300) -> object:
+def _ask_gemini_cli(prompt: str, timeout: int = 300, system: str = SYSTEM) -> object:
     exe = find_app("gemini")
     if not exe:
         raise BoostError("The Gemini CLI isn't installed on this PC (npm install -g @google/gemini-cli).")
@@ -216,7 +237,7 @@ def _ask_gemini_cli(prompt: str, timeout: int = 300) -> object:
     with tempfile.TemporaryDirectory(prefix="clipstudio-ai-") as folder:
         for extra in (["--output-format", "json"], []):  # older Gemini CLIs have no --output-format
             try:
-                run = subprocess.run([exe, "-p", ask, *extra], input=SYSTEM + "\n\n" + prompt, capture_output=True,
+                run = subprocess.run([exe, "-p", ask, *extra], input=system + "\n\n" + prompt, capture_output=True,
                                      text=True, encoding="utf-8", timeout=timeout, cwd=folder, creationflags=_no_window())
             except subprocess.TimeoutExpired as error:
                 raise BoostError("The Gemini CLI took too long. The normal picker was used.") from error
@@ -233,12 +254,12 @@ def _ask_gemini_cli(prompt: str, timeout: int = 300) -> object:
     return envelope
 
 
-def _ask_gemini_api(prompt: str, key: str, session=None) -> object:
+def _ask_gemini_api(prompt: str, key: str, session=None, system: str = SYSTEM) -> object:
     import requests
 
     session = session or requests
     body = {
-        "systemInstruction": {"parts": [{"text": SYSTEM}]},
+        "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
     }
@@ -334,7 +355,7 @@ def ollama_models(session=None) -> list[str]:
         return []
 
 
-def _ask_ollama(prompt: str, session=None) -> object:
+def _ask_ollama(prompt: str, session=None, system: str = SYSTEM) -> object:
     import requests
 
     models = ollama_models(session)
@@ -344,7 +365,7 @@ def _ask_ollama(prompt: str, session=None) -> object:
     model = next((m for pref in ("llama3.2", "qwen2.5", "gemma", "mistral", "llama3") for m in models if m.startswith(pref)), models[0])
     try:
         reply = (session or requests).post(f"{OLLAMA}/api/generate", timeout=300, json={
-            "model": model, "system": SYSTEM, "format": "json",
+            "model": model, "system": system, "format": "json",
             "prompt": prompt + '\n\nAnswer exactly like: {"moments": [{"id": "m1", "score": 8, "title": "short funny title"}]}', "stream": False,
             "options": {"temperature": 0.2}})
         return reply.json().get("response") or ""
@@ -501,13 +522,29 @@ class Booster:
         except (OSError, ValueError):
             pass
 
-    def settings(self) -> dict:
+    def _data(self) -> dict:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(files.read_text(self.path))
         except (OSError, ValueError):
             data = {}
-        mode = data.get("mode") if data.get("mode") in MODES else "off"
-        return {"mode": mode}
+        return data if isinstance(data, dict) else {}
+
+    def _store(self, **changes):
+        files.write_text(self.path, json.dumps({**self._data(), **changes}, ensure_ascii=False))
+
+    def settings(self) -> dict:
+        mode = self._data().get("mode")
+        return {"mode": mode if mode in MODES else "off"}
+
+    def instructions(self) -> str:
+        return str(self._data().get("instructions") or "")[:MAX_INSTRUCTIONS]
+
+    def save_instructions(self, text: str) -> dict:
+        text = str(text or "").replace("\r\n", "\n").strip()
+        if len(text) > MAX_INSTRUCTIONS:
+            raise BoostError(f"Keep your instructions under {MAX_INSTRUCTIONS} letters.")
+        self._store(instructions=text)
+        return self.status()
 
     def status(self) -> dict:
         key = vault.get(KEY_NAME)
@@ -518,6 +555,7 @@ class Booster:
             models = []
         return {
             **self.settings(),
+            "instructions": self.instructions(),
             "has_key": bool(key),
             "key_hint": vault.hint(key),
             "has_gemini_key": bool(gkey),
@@ -534,8 +572,9 @@ class Booster:
         if key:
             key = key.strip()
             if mode == "gemini_api":
-                if not key.startswith("AIza") or len(key) < 30:
-                    raise BoostError("That doesn't look like a Gemini API key (it starts with AIza).")
+                if not GEMINI_KEY.fullmatch(key):
+                    raise BoostError("That doesn't look like a Gemini API key (it starts with AIza or AQ.). "
+                                     "Copy the whole key from aistudio.google.com.")
                 vault.put(GEMINI_KEY_NAME, key)
             else:
                 if not key.startswith("sk-ant-") or len(key) < 30:
@@ -545,35 +584,39 @@ class Booster:
             raise BoostError("Paste your Claude API key first.")
         if mode == "gemini_api" and not vault.get(GEMINI_KEY_NAME):
             raise BoostError("Paste your Gemini API key first.")
-        self.path.write_text(json.dumps({"mode": mode}), encoding="utf-8")
+        self._store(mode=mode)
         return self.status()
 
     def forget_key(self):
         vault.delete(KEY_NAME)
         vault.delete(GEMINI_KEY_NAME)
         if self.settings()["mode"] in ("api", "gemini_api"):
-            self.path.write_text(json.dumps({"mode": "off"}), encoding="utf-8")
+            self._store(mode="off")
 
     def ask(self, prompt: str) -> object:
         mode = self.settings()["mode"]
+        instructions = self.instructions()
+        system = _system(instructions)
         if mode == "api":
             key = vault.get(KEY_NAME)
             if not key:
                 raise BoostError("Paste your Claude API key in AI boost.")
-            return _ask_api(prompt, key, self.api_client)
+            return _ask_api(prompt, key, self.api_client, system=system)
         if mode == "claude":
-            return _ask_claude_cli(prompt)
+            # Not on the command line: Windows .cmd launchers mangle long text with new lines.
+            extra = with_instructions(instructions)
+            return _ask_claude_cli(extra + "\n\n" + prompt if extra else prompt)
         if mode == "codex":
-            return _ask_codex_cli(prompt)
+            return _ask_codex_cli(prompt, system=system)
         if mode == "gemini":
-            return _ask_gemini_cli(prompt)
+            return _ask_gemini_cli(prompt, system=system)
         if mode == "local":
-            return _ask_ollama(prompt)
+            return _ask_ollama(prompt, system=system)
         if mode == "gemini_api":
             key = vault.get(GEMINI_KEY_NAME)
             if not key:
                 raise BoostError("Paste your Gemini API key in AI boost.")
-            return _ask_gemini_api(prompt, key)
+            return _ask_gemini_api(prompt, key, system=system)
         raise BoostError("AI boost is off.")
 
     @property

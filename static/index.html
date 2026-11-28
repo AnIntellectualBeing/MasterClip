@@ -341,6 +341,12 @@
             <input id="aiKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-… (from console.anthropic.com)" aria-label="API key">
             <button class="primary" type="submit">Save</button>
           </form>
+          <details id="aiInstrBox" class="ai-instr" hidden>
+            <summary>✍️ Your instructions for the AI <small class="muted" id="aiInstrOn"></small></summary>
+            <textarea id="aiInstr" maxlength="4000" rows="6" aria-label="Your instructions for the AI" placeholder="Example: Act like a pro livestream editor. Prefer screaming, laughing, roasts, clutch plays and fails. Skip quiet or repeated moments."></textarea>
+            <small class="muted">The AI uses this to choose among the moments MasterClip finds, and to write titles. It reads the words and signals such as chat spikes, not the video. It can't change where a clip starts or ends: use Trim on a clip for that.</small>
+            <div class="ai-row"><button id="aiInstrSave" class="ghost small" type="button">Save instructions</button><span id="aiInstrNote" role="status"></span></div>
+          </details>
           <div class="ai-row"><span id="aiState" class="muted">Off: everything stays on this PC.</span><button id="aiTest" class="ghost small" type="button" hidden>Test</button></div>
         </div>
       </div>

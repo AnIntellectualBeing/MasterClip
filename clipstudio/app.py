@@ -664,7 +664,8 @@ def boost_pick(job, transcript, pool, keep):
     rows = []
     for i, c in enumerate(pool):
         _, text = _clip_words(transcript, c.start, c.end)
-        rows.append(dict(id=str(i), start=c.start, end=c.end, score=float(c.score or 0), text=text))
+        rows.append(dict(id=str(i), start=c.start, end=c.end, score=float(c.score or 0), text=text,
+                         signals=[r for r in c.reasons or [] if r not in ("activity", "speech lead-in")]))
     worded = [r for r in rows if len(r["text"].split()) >= 4]
     if len(worded) < max(1, len(rows) // 3):
         # Nothing to read (language not understood, music, silence): the AI would only guess and
@@ -2552,6 +2553,22 @@ def start_long(ident, body: LongRequest):
 class BoostRequest(BaseModel):
     mode: Literal["off", "api", "claude", "codex", "gemini", "gemini_api", "local"] = "off"
     key: str | None = Field(default=None, max_length=300)
+
+
+class AiInstructions(BaseModel):
+    text: str = Field(default="", max_length=8000)
+
+
+@app.post("/api/ai/instructions")
+def ai_instructions(body: AiInstructions):
+    from .boost import BoostError
+
+    try:
+        return _booster().save_instructions(body.text)
+    except BoostError as exc:
+        raise HTTPException(400, str(exc))
+    except OSError:
+        raise HTTPException(500, "Your instructions couldn't be saved. Try again.")
 
 
 class AppPathRequest(BaseModel):

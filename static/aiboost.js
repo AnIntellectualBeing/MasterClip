@@ -8,7 +8,7 @@
   const APPS = { claude: "claude", codex: "codex", gemini: "gemini", local: "local" };
   const KEYS = {
     api: { has: "has_key", hint: "key_hint", placeholder: "sk-ant-… (from console.anthropic.com)", name: "Claude" },
-    gemini_api: { has: "has_gemini_key", hint: "gemini_hint", placeholder: "AIza… (free from aistudio.google.com)", name: "Gemini" },
+    gemini_api: { has: "has_gemini_key", hint: "gemini_hint", placeholder: "AQ.… or AIza… (free from aistudio.google.com)", name: "Gemini" },
   };
   const INSTALL = {
     claude: "Claude wasn't found automatically. Install Claude Code and sign in once, or paste where it is below.",
@@ -35,6 +35,12 @@
     $("#aiKeyForm").hidden = !(keyMode && !s[keyMode.has]);
     if (keyMode) $("#aiKey").placeholder = keyMode.placeholder;
     $("#aiTest").hidden = s.mode === "off";
+    $("#aiInstrBox").hidden = s.mode === "off";
+    const box = $("#aiInstr");
+    if (document.activeElement !== box && box.dataset.saved !== s.instructions) {
+      box.value = box.dataset.saved = s.instructions || "";
+    }
+    $("#aiInstrOn").textContent = s.instructions ? "(on)" : "(optional)";
     const text = {
       off: "Off: everything stays on this PC. Moments are found from the sound, action and words.",
       claude: "Uses the Claude app on this PC (your own Claude plan). Only what was said is sent, never the video.",
@@ -155,6 +161,16 @@
     btn.disabled = false;
   }
   $("#aiTest").addEventListener("click", test);
+
+  $("#aiInstrSave").addEventListener("click", async () => {
+    const note = $("#aiInstrNote");
+    try {
+      status = await CS().api("/api/ai/instructions", { method: "POST", body: { text: $("#aiInstr").value } });
+      paint();
+      note.textContent = status.instructions ? "✓ Saved. Used for the next clips." : "✓ Cleared.";
+      note.className = "good";
+    } catch (err) { note.textContent = err.message; note.className = "bad"; }
+  });
 
   load();
 })();

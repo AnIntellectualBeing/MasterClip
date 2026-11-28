@@ -340,6 +340,11 @@ h1 { font-family: var(--head); font-weight: 400; font-size: clamp(26px, 3.4vw, 3
 .ai-setting small { font-weight: 500; }
 .ai-key { max-width: 560px; }
 .ai-key[hidden] { display: none; }
+.ai-instr { max-width: 560px; }
+.ai-instr[hidden] { display: none; }
+.ai-instr summary { cursor: pointer; font-weight: 700; font-size: 14px; }
+.ai-instr textarea { width: 100%; margin: 8px 0 4px; padding: 10px 12px; border-radius: 12px; border: 2px solid var(--line); background: #fff; font: inherit; font-size: 14px; resize: vertical; }
+.ai-instr > .ai-row { margin-top: 8px; }
 .ai-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 14px; }
 .ai-row .good { color: #1E6E49; font-weight: 700; }
 .ai-row .bad { color: var(--bad); font-weight: 600; }
