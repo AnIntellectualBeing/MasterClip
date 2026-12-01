@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from . import storage
 from .creators import Creators, Watcher
+from .logs import strip_noise
 
 router = APIRouter()
 SUPPORT_EMAIL = "anintellectualcompany.contact@gmail.com"
@@ -348,10 +349,17 @@ def redact(text: str) -> str:
 
 def _tail(path: Path, lines: int) -> str:
     try:
-        data = path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:]
+        text = path.read_text(encoding="utf-8", errors="replace")[-400_000:]
     except OSError:
         return ""
-    return redact("\n".join(data))
+    return redact("\n".join(strip_noise(text).splitlines()[-lines:]))
+
+
+def _last_problems(jobs: list[dict], count: int = 2) -> str:
+    """What the buyer saw on screen, newest first. It goes on top so a short email still carries it."""
+    bad = [j for j in jobs if j.get("error") and not str(j["error"]).startswith("Cancelled")]
+    return redact("\n".join(f"{j.get('created_at', '')[:19]} {j.get('status')}: {j['error'][:600]}"
+                            for j in bad[:count]))
 
 
 @router.get("/api/report")
@@ -360,6 +368,9 @@ def report_info():
 
     folder = _core().logs_dir()
     logs = []
+    problems = _last_problems(_core().store.all())
+    if problems:
+        logs.append(f"--- last problem ---\n{problems}")
     for name, count in (("app.log", 40), ("crash.log", 30)):
         text = _tail(folder / name, count)
         if text.strip():

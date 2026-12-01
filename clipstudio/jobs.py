@@ -1,6 +1,7 @@
 from __future__ import annotations
 import copy
 import json
+import logging
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -78,6 +79,10 @@ class JobStore:
 
     def update(self, ident, **values):
         with self.lock:
+            error = values.get("error")
+            if error and error != self.jobs[ident].get("error"):
+                logging.getLogger("clipstudio.job").error("job %s %s: %s", ident[:8],
+                                                          values.get("status", "problem"), error)
             self.jobs[ident].update(values)
             path = self.folder(ident) / "job.json"
             files.write_text(

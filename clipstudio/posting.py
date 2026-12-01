@@ -167,11 +167,13 @@ def is_short(video: Path) -> bool:
 def _still(video: Path, image: Path):
     """Small thumbnail for the queue list. Best effort: a missing still is fine."""
     try:
+        from .media import find_tool
+
         subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-ss", "0.8", "-i", str(video), "-frames:v", "1", "-vf", "scale=160:-2", str(image)],
+            [find_tool("ffmpeg"), "-v", "error", "-y", "-ss", "0.8", "-i", str(video), "-frames:v", "1", "-vf", "scale=160:-2", str(image)],
             timeout=30, check=False, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, RuntimeError, subprocess.SubprocessError):
         pass
 
 

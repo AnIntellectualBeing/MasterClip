@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .design import FONTS, Design
 from .engine import _run
-from .media import MediaError, find_tool, probe_media
+from .media import MediaError, concat_line, find_tool, probe_media
 from .render import FONT_DIR, render_clip
 from .styles import ass_color, ass_time, escape
 
@@ -71,7 +71,7 @@ def _finish(parts: list[Path], output: Path, chapters, total, cancel_event=None)
     with tempfile.TemporaryDirectory(prefix="clipstudio-join-") as temp_name:
         temp = Path(temp_name)
         listing = temp / "parts.txt"
-        listing.write_text("".join(f"file '{p.resolve().as_posix()}'\n" for p in parts), encoding="utf-8")
+        listing.write_text("".join(concat_line(p.resolve()) for p in parts), encoding="utf-8")
         meta = temp / "chapters.txt"
         meta.write_text(_ffmetadata(chapters, total), encoding="utf-8")
         partial = out.with_name(f".{out.stem}.part.mp4")
@@ -139,12 +139,24 @@ def intro_card(source, at: float, output: Path, title: str, subtitle: str, secon
 
 def _reuse_part(clip: Path, part: Path, width: int, height: int, cancel_event=None):
     """A finished 16:9 clip becomes a join part in seconds: no second cut + caption render."""
-    from .encoders import video_args
+    from .encoders import is_hardware, mark_broken, video_args
 
-    _run([find_tool("ffmpeg"), "-nostdin", "-y", "-i", str(clip),
-          "-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps=30,setsar=1,format=yuv420p",
-          *video_args(20), "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(part)], cancel_event,
-         timeout=max(300, int(probe_media(clip).duration * 6)))
+    timeout = max(300, int(probe_media(clip).duration * 6))
+
+    def command(video):
+        return [find_tool("ffmpeg"), "-nostdin", "-y", "-i", str(clip),
+                "-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps=30,setsar=1,format=yuv420p",
+                *video, "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", str(part)]
+
+    video = video_args(20)
+    try:
+        _run(command(video), cancel_event, timeout=timeout)
+    except MediaError:
+        hardware = is_hardware(video)
+        if not hardware or (cancel_event is not None and cancel_event.is_set()):
+            raise
+        mark_broken(hardware)
+        _run(command(video_args(20)), cancel_event, timeout=timeout)
 
 
 def make_compilation(source, moments: list[Moment], output, design: Design, title: str,

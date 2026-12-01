@@ -135,6 +135,18 @@ class LiveRecorder:
             self.log.close()
 
 
+def retry_without_hardware(recorder) -> bool:
+    """The graphics chip passed its test but can't record this stream: start again on the CPU."""
+    from .encoders import encoder, mark_broken
+
+    chip = encoder()
+    if chip == "x264" or not recorder.proc.returncode or recorder.written() >= 5:
+        return False
+    mark_broken(chip)
+    recorder.start()
+    return True
+
+
 def _run(command, timeout):
     run = subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=child_env(),
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -148,7 +160,7 @@ def cut_window(source, start, seconds, output, height=480):
         find_tool("ffmpeg"), "-y", "-hide_banner", "-loglevel", "error",
         "-ss", f"{start:.3f}", "-i", str(source), "-t", f"{seconds:.3f}",
         "-map", "0:v:0", "-map", "0:a:0?",
-        "-vf", f"scale=-2:'min({height},ih)'", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+        "-vf", f"scale=-2:'trunc(min({height},ih)/2)*2'", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
         "-c:a", "aac", "-b:a", "128k", str(output),
     ], timeout=max(120, int(seconds * 2)))
     return Path(output)

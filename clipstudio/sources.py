@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import math
 import os
 import re
@@ -12,7 +13,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from .media import MediaError, find_tool
+from .media import MediaError, find_tool, concat_line
 
 _ALLOWED_PROTOCOLS = {"http", "https", "m3u8", "m3u8_native"}
 _MAX_LIVE_HEIGHT = 1080
@@ -244,7 +245,9 @@ def run_process(command, log_path, cancel_event, timeout=7200):
                 )
             time.sleep(0.2)
     if proc.returncode:
-        # Importer errors can contain signed URLs; details stay in the local job log.
+        # Importer errors can contain signed URLs; the problem report strips those parameters.
+        logging.getLogger("clipstudio.import").error("download step failed (exit code %s)\n%s",
+                                                     proc.returncode, _log_tail(log_path)[-2000:])
         raise MediaError(
             friendly_error(
                 _log_tail(log_path),
@@ -666,7 +669,7 @@ def pick_hot_windows(duration, heat=(), chat_times=(), count=8, window=HOT_WINDO
 
 def _concat(parts, target, cancel_event, folder):
     listing = folder / "parts.txt"
-    listing.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts), encoding="utf-8")
+    listing.write_text("".join(concat_line(p) for p in parts), encoding="utf-8")
     ffmpeg = find_tool("ffmpeg")
     base = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
     try:

@@ -19,7 +19,7 @@ from . import overlays as _overlays
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field, field_validator
-from . import files, storage, ytauth
+from . import files, logs, storage, ytauth
 from . import campaigns as camp
 from .jobs import JobStore, ACTIVE
 from .mytemplates import MyCaptionStyles, MyTemplates
@@ -64,6 +64,7 @@ _overlays.set_asset_dir(store.root / "brand")
 
 @asynccontextmanager
 async def lifespan(app):
+    logs.quiet_connection_noise()
     try:
         poster.recover()
         poster.kick()
@@ -2829,7 +2830,7 @@ def _live_window(ident, source, start, end, number, transcript, found, clips, re
 
 
 def run_live(ident, options, captions):
-    from .live import finish_recording
+    from .live import finish_recording, retry_without_hardware
 
     event, stop = events[ident], live_stops[ident]
     folder = store.folder(ident)
@@ -2864,6 +2865,8 @@ def run_live(ident, options, captions):
                 recorder.stop()
             written = recorder.written()
             ended = not recorder.running
+            if ended and not stop.is_set() and not number and retry_without_hardware(recorder):
+                continue
             values = dict(recorded=round(written, 1))
             if chat:
                 if delay is None and written > 0:

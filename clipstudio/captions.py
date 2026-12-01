@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .media import MediaError, find_tool, probe_media
+from .media import MediaError, ffmpeg_failure, find_tool, probe_media
 
 
 class CaptionError(MediaError):
@@ -199,9 +199,9 @@ def _wait_for_process(
             time.sleep(0.1)
         if proc.returncode:
             stderr.seek(0, os.SEEK_END)
-            stderr.seek(max(0, stderr.tell() - 1600))
+            stderr.seek(max(0, stderr.tell() - 6000))
             detail = stderr.read().decode("utf-8", "replace")
-            raise CaptionError(f"FFmpeg caption rendering failed: {detail[-1600:]}")
+            raise CaptionError(str(ffmpeg_failure("FFmpeg caption rendering failed", detail, proc.returncode)))
 
 
 def burn_captions(video: str | Path, srt: str | Path, cancel_event=None) -> Path:

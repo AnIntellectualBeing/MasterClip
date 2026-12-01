@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .media import MediaError, extract_audio, find_tool, probe_media
+from .media import MediaError, concat_line, extract_audio, ffmpeg_failure, find_tool, probe_media
 
 
 @dataclass
@@ -301,9 +301,8 @@ def _run(cmd, cancel_event=None, timeout=3600, cwd=None):
             time.sleep(0.1)
         if p.returncode:
             err.seek(0, 2)
-            err.seek(max(0, err.tell() - 1600))
-            detail = err.read().decode("utf-8", "replace")
-            raise MediaError(f"FFmpeg render failed: {detail[-1600:]}")
+            err.seek(max(0, err.tell() - 6000))
+            raise ffmpeg_failure("FFmpeg render failed", err.read().decode("utf-8", "replace"), p.returncode)
 
 
 def render_compilation(
@@ -417,10 +416,7 @@ def render_compilation(
         listing = out.with_name(f".{out.stem}.concat.txt")
         temporary.append(listing)
         listing.write_text(
-            "".join(
-                f"file '{str(p).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n"
-                for p in temporary[:-1]
-            ),
+            "".join(concat_line(p) for p in temporary[:-1]),
             encoding="utf-8",
         )
         finalpart = out.with_name(f".{out.stem}.part.mp4")
