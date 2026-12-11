@@ -58,19 +58,42 @@ def _youtube(url) -> bool:
     return host == "youtube.com" or host.endswith(".youtube.com")
 
 
+_INVISIBLE = re.compile("[\u200b-\u200f\u2060\ufeff\u00ad]")
+_TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|[♪♫♬]")  # [Mr. Beast], (upbeat music), music notes
+
+
+def clean_caption_text(text: str) -> str:
+    """Caption text without invisible padding, speaker labels, sound tags or dialogue dashes."""
+    text = _TAGS.sub(" ", _INVISIBLE.sub("", str(text or "")))
+    text = re.sub(r"(^|\s)(-|>>|--)(?=\s|$)", " ", text)
+    return " ".join(text.split())
+
+
 def parse_json3(data: dict, offset: float = 0.0, duration: float | None = None) -> list[dict]:
     """json3 caption events -> transcript segments [{start, end, text, words}] with times relative
     to `offset` (the start of the downloaded part), keeping only [0, duration)."""
     words = []
+    seen = set()
     for ev in data.get("events") or []:
-        segs = [s for s in ev.get("segs") or [] if str(s.get("utf8") or "").strip()]
+        segs = [s for s in ev.get("segs") or [] if clean_caption_text(s.get("utf8"))]
         if not segs:
             continue
         t0 = float(ev.get("tStartMs") or 0) / 1000
         length = float(ev.get("dDurationMs") or 0) / 1000
-        timed = len(segs) > 1 or "tOffsetMs" in segs[0]
-        line = [(s, w) for s in segs for w in str(s["utf8"]).split()
-                if not _NOISE.match(w) and w not in {"[", "]", ">>", "-", "__"}]
+        # Word-timed (YouTube's speech captions) only when pieces carry their own offsets; manual
+        # captions split a two-line caption into untimed pieces that must stay in reading order.
+        timed = any("tOffsetMs" in x for x in segs)
+        # Styled caption files send every line twice or more (shadow/outline layers): keep one.
+        key = (ev.get("tStartMs"), clean_caption_text(" ".join(str(x.get("utf8") or "") for x in segs)))
+        if key in seen:
+            continue
+        seen.add(key)
+        if timed:
+            line = [(s, w) for s in segs for w in clean_caption_text(s["utf8"]).split()
+                    if not _NOISE.match(w) and not set(w) & set("[]()")]
+        else:  # one line in one piece: a tag like "(upbeat music)" spans several words
+            line = [(segs[0], w) for w in clean_caption_text(" ".join(str(x["utf8"]) for x in segs)).split()]
+        line = [(s, w) for s, w in line if w not in {"[", "]", ">>", "-", "__"}]
         for n, (s, w) in enumerate(line):
             if timed:
                 # words sharing one timed piece ("right, we're") keep their order, 0.1 s apart

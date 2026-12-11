@@ -54,8 +54,15 @@ def ytdlp_command(*extra: str) -> list[str]:
     """One place builds the yt-dlp command (the packaged app swaps this later)."""
     from .paths import ytdlp_base
 
+    try:
+        # The downloader needs FFmpeg to cut time ranges and join video + audio. Tell it where ours
+        # is: buyers rarely have FFmpeg on PATH ("ffmpeg is not installed" otherwise).
+        located = ["--ffmpeg-location", str(Path(find_tool("ffmpeg")).parent)]
+    except MediaError:
+        located = []
     return [
         *ytdlp_base(),
+        *located,
         "--no-playlist",
         "--no-warnings",
         "--socket-timeout",
@@ -83,6 +90,8 @@ _FRIENDLY = (
      "Your disk is full, so the video couldn't be saved. Click \U0001f4c1 Save folder at the top and pick another drive (like D:), or free some space."),
     (("permission denied", "winerror 5", "access is denied"),
      "MasterClip isn't allowed to save in its folder. Click \U0001f4c1 Save folder at the top and pick another folder."),
+    (("ffmpeg is not installed", "ffmpeg not found", "ffprobe and ffmpeg not found", "ffmpeg could not be found"),
+     "MasterClip's video tool (FFmpeg) is missing. Close and reopen MasterClip while online: it downloads it again by itself."),
     (("private video", "this video is private"), "This video is private, so it can't be opened."),
     (("members-only", "join this channel", "members only"), "This video is for channel members only. Pick another one."),
     (("sign in to confirm your age", "age-restricted", "age restricted"), "YouTube needs a signed-in, age-checked account for this video. Pick another one."),
@@ -433,17 +442,34 @@ def suggest_range(duration, heat, window=600.0):
     return round(best_start, 1), round(best_start + window, 1), "most replayed part"
 
 
+def stream_duration(metadata) -> float:
+    """Length in seconds; for a stream that just ended YouTube may not say yet, so count its pieces."""
+    try:
+        duration = float((metadata or {}).get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    if not math.isfinite(duration):
+        duration = 0.0
+    if duration <= 0 and is_post_live(metadata):
+        video, _ = _segment_formats(metadata)
+        if video:
+            try:
+                import requests
+
+                last = _last_piece(video, requests.Session(), {})
+                if last:
+                    duration = last * float(video["target_duration"])
+            except Exception:
+                pass
+    return duration
+
+
 def inspect_url(url, folder, cancel_event=None) -> dict:
     """Read a link without downloading: length, live or not, replay heat, chapters."""
     validate_url(url)
     metadata = fetch_metadata(ytdlp_command(), url, folder, cancel_event, timeout=60)
     live = bool(metadata.get("is_live"))
-    try:
-        duration = float(metadata.get("duration") or 0)
-    except (TypeError, ValueError):
-        duration = 0.0
-    if not math.isfinite(duration):
-        duration = 0.0
+    duration = 0.0 if live else stream_duration(metadata)
     heat = heat_points(metadata)
     start, end, why = suggest_range(duration, heat) if not live else (0, 0, "live")
     chapters = []
@@ -472,6 +498,7 @@ def inspect_url(url, folder, cancel_event=None) -> dict:
         "thumbnail": metadata.get("thumbnail"),
         "duration": duration,
         "is_live": live,
+        "just_ended": is_post_live(metadata),
         "views": views if isinstance(views, int) else None,
         "heat": heat,
         "chapters": chapters,
@@ -509,7 +536,175 @@ def site_name(extractor: str) -> str:
     return extractor
 
 
-def _section_download(url, folder, start, end, cancel_event, progress, max_height=1080):
+# ---- Streams that just ended ------------------------------------------------------------------
+# For an hour or more after a YouTube stream ends ("post_live"), YouTube still processes it. In that
+# state it offers no HLS and no normal files, only the live pieces (…&sq=N, a few seconds each).
+# yt-dlp hands ffmpeg the bare piece URL for a time range and ffmpeg fails ("Invalid data found").
+# We fetch the pieces of the range ourselves, in parallel, and join them.
+
+def is_post_live(metadata) -> bool:
+    return str((metadata or {}).get("live_status") or "") == "post_live"
+
+
+def language_rank(fmt) -> int:
+    """How much a sound track is the video's own voice: yt-dlp marks the original "original (default)"
+    with language_preference 10, YouTube's auto-dubbed tracks with -1."""
+    note = str(fmt.get("format_note") or "").lower()
+    if "original" in note or "default" in note:
+        return 1000
+    if "dubbed" in note:
+        return -1000
+    pref = fmt.get("language_preference")
+    return int(pref) if isinstance(pref, (int, float)) else 0
+
+
+def _segment_formats(metadata, max_height=1080):
+    """(video, audio) formats that are fetched piece by piece (they carry target_duration)."""
+    videos, audios = [], []
+    for fmt in (metadata or {}).get("formats") or []:
+        if not isinstance(fmt, dict) or not fmt.get("target_duration"):
+            continue
+        url = fmt.get("url")
+        if not isinstance(url, str) or urlparse(url).scheme not in ("http", "https"):
+            continue
+        if fmt.get("vcodec") not in (None, "none"):
+            try:
+                height = int(fmt.get("height") or 0)
+            except (TypeError, ValueError):
+                height = 0
+            if 0 < height <= int(max_height):
+                videos.append(fmt)
+        elif fmt.get("acodec") not in (None, "none"):
+            audios.append(fmt)
+    if not videos or not audios:
+        return None, None
+
+    def video_rank(f):  # H.264 plays and decodes everywhere; then the sharpest
+        return (str(f.get("vcodec") or "").startswith("avc1"), _quality(f))
+
+    def audio_rank(f):  # the stream's own voice first, never one of YouTube's dubbed tracks
+        return (language_rank(f), str(f.get("acodec") or "").startswith("mp4a"), "drc" not in str(f.get("format_id")),
+                _quality(f))
+
+    return max(videos, key=video_rank), max(audios, key=audio_rank)
+
+
+def _piece_url(base, seq):
+    from urllib.parse import parse_qsl, urlencode, urlunparse
+
+    parts = urlparse(base)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "sq"] + [("sq", str(seq))]
+    return urlunparse(parts._replace(query=urlencode(query)))
+
+
+def _last_piece(fmt, session, headers) -> int | None:
+    """How many pieces the format has: the fragment list yt-dlp gave, else YouTube's X-Head-Seqnum."""
+    fragments = fmt.get("fragments")
+    if isinstance(fragments, list) and fragments:
+        try:
+            return int(fragments[-1].get("fragment_count") or len(fragments))
+        except (AttributeError, TypeError, ValueError):
+            return len(fragments)
+    for method in (session.head, session.get):
+        try:
+            reply = method(fmt["url"], headers=headers, timeout=20, stream=True)
+            value = reply.headers.get("X-Head-Seqnum")
+            reply.close()
+            if value is not None:
+                return int(value) + 1
+        except Exception:
+            continue
+    return None
+
+
+def segment_download(metadata, start, end, target, cancel_event=None, progress=None, max_height=1080,
+                     workers=8):
+    """Fetch [start, end) of a just-ended (or live-from-start) YouTube stream piece by piece into
+    `target` (mp4). Returns the real start time of the first piece."""
+    import requests
+    from concurrent.futures import ThreadPoolExecutor
+
+    video, audio = _segment_formats(metadata, max_height)
+    if not video:
+        raise MediaError("This stream just ended and YouTube is still processing it. Try again in a few minutes.")
+    target = Path(target)
+    work = target.parent / (target.stem + "-pieces")
+    work.mkdir(parents=True, exist_ok=True)
+    headers = {k: v for k, v in (metadata.get("http_headers") or {}).items()
+               if k.lower() in ("user-agent", "referer", "origin") and isinstance(v, str)}
+    session = requests.Session()
+    piece = float(video.get("target_duration") or 2)
+    last = _last_piece(video, session, headers)
+    first_seq = max(0, int(float(start) // piece))
+    end_seq = int(math.ceil(float(end) / piece))
+    if last is not None:
+        end_seq = min(end_seq, last)
+    if end_seq <= first_seq:
+        raise MediaError("That time range is past the end of the stream. Pick an earlier part.")
+    seqs = list(range(first_seq, end_seq))
+    total = len(seqs) * 2
+    done = {"n": 0}
+
+    def fetch(job):
+        kind, fmt, seq = job
+        out = work / f"{kind}-{seq:07}.part"
+        if out.is_file() and out.stat().st_size:
+            return out
+        for attempt in range(4):
+            if cancel_event and cancel_event.is_set():
+                raise MediaError("Cancelled.")
+            try:
+                reply = session.get(_piece_url(fmt["url"], seq), headers=headers, timeout=30)
+                if reply.status_code == 200 and reply.content:
+                    out.write_bytes(reply.content)
+                    break
+                if reply.status_code in (403, 404) and attempt >= 1:
+                    return None  # a hole in the stream: skip the piece
+            except requests.RequestException:
+                pass
+            time.sleep(1 + attempt * 2)
+        else:
+            return None
+        done["n"] += 1
+        if progress and done["n"] % 10 == 0:
+            progress(min(0.95, 0.05 + 0.9 * done["n"] / total), f"Downloading the stream ({done['n'] * 50 // len(seqs)}%)")
+        return out
+
+    jobs = [("v", video, s) for s in seqs] + [("a", audio, s) for s in seqs]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(fetch, jobs))
+    got_v = [p for p in results[:len(seqs)] if p]
+    got_a = [p for p in results[len(seqs):] if p]
+    if len(got_v) < max(1, len(seqs) // 2) or not got_a:
+        raise MediaError("YouTube didn't send this part of the stream that just ended. "
+                         "Try again in a few minutes, or pick another part.")
+    joined = {}
+    for kind, parts in (("v", got_v), ("a", got_a)):
+        path = work / f"{kind}.mp4"
+        with open(path, "wb") as out:
+            for part in parts:
+                out.write(part.read_bytes())
+        joined[kind] = path
+    ffmpeg = find_tool("ffmpeg")
+    base = [ffmpeg, "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(joined["v"]), "-i", str(joined["a"]), "-map", "0:v:0", "-map", "1:a:0"]
+    try:
+        run_process(base + ["-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(target)],
+                    work.parent / "join.log", cancel_event, timeout=1800)
+        if not (target.is_file() and target.stat().st_size):
+            raise MediaError("empty")
+    except MediaError:
+        if cancel_event and cancel_event.is_set():
+            raise
+        run_process(base + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "160k",
+                            "-movflags", "+faststart", str(target)], work.parent / "join.log", cancel_event, timeout=7200)
+    import shutil
+
+    shutil.rmtree(work, ignore_errors=True)
+    return first_seq * piece
+
+
+def _section_download(url, folder, start, end, cancel_event, progress, max_height=1080, metadata=None):
     folder = Path(folder)
     start, end = float(start), float(end)
     if not (math.isfinite(start) and math.isfinite(end)) or start < 0 or end <= start:
@@ -518,6 +713,9 @@ def _section_download(url, folder, start, end, cancel_event, progress, max_heigh
         raise MediaError("Pick a time range of 4 hours or less.")
     minutes = max(1, round((end - start) / 60))
     progress(0.05, f"Downloading only the {minutes} min you picked")
+    if metadata is not None and is_post_live(metadata) and _segment_formats(metadata, max_height)[0]:
+        segment_download(metadata, start, end, folder / "source.mp4", cancel_event, progress, max_height)
+        return
     run_process(
         ytdlp_command(
             "-f",
@@ -535,6 +733,16 @@ def _section_download(url, folder, start, end, cancel_event, progress, max_heigh
         folder / "import.log",
         cancel_event,
         timeout=max(600, int((end - start) * 2)),
+    )
+
+
+def _full_download(url, folder, cancel_event, progress, max_height=1080):
+    progress(0.05, "Downloading the video")
+    run_process(
+        ytdlp_command("-f", download_format(max_height), "--merge-output-format", "mp4", "--remux-video", "mp4",
+                      "--max-filesize", "20G", "-o", str(Path(folder) / "source.%(ext)s"), url),
+        Path(folder) / "import.log",
+        cancel_event,
     )
 
 
@@ -569,27 +777,21 @@ def import_url(
         target = _capture_live(
             video_url, audio_url, metadata, folder, capture_seconds, cancel_event
         )
-    elif section:
-        _section_download(url, folder, section[0], section[1], cancel_event, progress, max_height=max_height)
     else:
-        progress(0.05, "Downloading the video")
-        run_process(
-            ytdlp_command(
-                "-f",
-                download_format(max_height),
-                "--merge-output-format",
-                "mp4",
-                "--remux-video",
-                "mp4",
-                "--max-filesize",
-                "20G",
-                "-o",
-                str(folder / "source.%(ext)s"),
-                url,
-            ),
-            folder / "import.log",
-            cancel_event,
-        )
+        duration = stream_duration(metadata)
+        was_live = str(metadata.get("live_status") or "") in ("was_live", "post_live")
+        if not section and was_live and duration > int(capture_seconds) + 60:
+            # The buyer asked to record N min of a live stream, but it ended meanwhile: take its
+            # last N min instead of downloading the whole (often hours-long) stream.
+            section = (max(0.0, duration - int(capture_seconds)), duration)
+            progress(0.04, "The stream has ended, so we're using its last few minutes")
+        elif not section and is_post_live(metadata) and duration > 0:
+            section = (0.0, min(duration, float(MAX_SECTION_SECONDS)))
+        if section:
+            _section_download(url, folder, section[0], section[1], cancel_event, progress, max_height=max_height,
+                              metadata=metadata)
+        else:
+            _full_download(url, folder, cancel_event, progress, max_height)
     if not target.is_file():
         raise MediaError("The download finished but no video came out. Try another time range.")
     try:
@@ -702,7 +904,7 @@ def import_hotspots(url, folder, cancel_event, progress, max_height=1080):
     if metadata.get("is_live"):
         raise MediaError("This stream is live right now. Pick a live recording length instead.")
     title = metadata.get("title") or "Imported video"
-    duration = float(metadata.get("duration") or 0)
+    duration = stream_duration(metadata)
     if duration <= 0:
         raise MediaError("We couldn't read how long this video is. Pick a time range instead.")
     heat = heat_points(metadata)
@@ -728,6 +930,11 @@ def import_hotspots(url, folder, cancel_event, progress, max_height=1080):
             raise MediaError("Cancelled.")
         out = folder / f"part-{index:02}.mp4"
         try:
+            if is_post_live(metadata) and _segment_formats(metadata, max_height)[0]:
+                segment_download(metadata, start, end, out, cancel_event, None, max_height, workers=4)
+                done["n"] += 1
+                progress(0.08 + 0.85 * done["n"] / len(windows), f"Got {done['n']} of {len(windows)} hot parts")
+                return out
             run_process(
                 ytdlp_command("-f", download_format(max_height, section=True), "--download-sections", f"*{start:.2f}-{end:.2f}",
                               "--merge-output-format", "mp4", "--remux-video", "mp4",

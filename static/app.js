@@ -1098,4 +1098,29 @@ $("#wbHide").addEventListener("click", () => { $("#welcomeBack").hidden = true; 
   }
   restoreLast();
   try { state.speech = await api("/api/speech-model"); } catch { /* optional */ }
+  watchTools();
 })();
+
+/* FFmpeg (the video tool) missing on this PC: the engine downloads it once. Say so, don't fail later. */
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function watchTools() {
+  const banner = $("#toolsBanner"), text = $("#toolsText"), retry = $("#toolsRetry");
+  retry.onclick = async () => { retry.hidden = true; try { await api("/api/tools/retry", { method: "POST" }); } catch { /* shown below */ } setTimeout(watchTools, 800); };
+  for (let i = 0; i < 1800; i++) {
+    let t;
+    try { t = await api("/api/tools"); } catch { await sleep(2000); continue; }
+    if (t.state === "downloading") {
+      banner.hidden = false; retry.hidden = true;
+      text.textContent = `Getting the video tool MasterClip needs (FFmpeg, one time, about 100 MB)… ${Math.round((t.progress || 0) * 100)}%`;
+    } else if (t.state === "failed") {
+      banner.hidden = false; retry.hidden = false;
+      text.textContent = "MasterClip couldn't download FFmpeg, the video tool it needs. Check your internet, then press Try again.";
+      return;
+    } else if (t.state === "ok") {
+      if (!banner.hidden) toast("FFmpeg is ready. You can make clips now.");
+      banner.hidden = true;
+      return;
+    }
+    await sleep(1000);
+  }
+}

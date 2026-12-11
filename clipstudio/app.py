@@ -65,6 +65,10 @@ _overlays.set_asset_dir(store.root / "brand")
 @asynccontextmanager
 async def lifespan(app):
     logs.quiet_connection_noise()
+    from .media import ensure_ffmpeg
+
+    # FFmpeg missing (antivirus took it, or a source-folder install): fetch it now, not at the first clip.
+    threading.Thread(target=ensure_ffmpeg, name="ffmpeg-check", daemon=True).start()
     try:
         poster.recover()
         poster.kick()
@@ -444,7 +448,7 @@ def analyze(ident, options, imported_transcript=None):
         if info.has_audio:
             extract_audio(source, audio, timeout=7200, cancel_event=event)
         transcript = imported_transcript or []
-        warnings = []
+        warnings = list(store.get(ident).get("warnings") or [])  # keep notes from the download step
         if not store.get(ident).get("cam_roi"):
             warnings.append("No streamer face cam was found in this stream, so the Shorts use the full "
                             "gameplay picture instead of a cam on top.")
@@ -1060,6 +1064,29 @@ def speech_model():
                      "download": "Downloads once (about 150 MB) the first time a video needs captions."}[state]}
 
 
+def _tool_ok(name):
+    from .media import _locate
+
+    return bool(_locate(name))
+
+
+@app.get("/api/tools")
+def tools_status():
+    """The one-time FFmpeg download (when the bundled copy is missing), for the banner in the window."""
+    from .media import ffmpeg_state
+
+    return dict(ffmpeg_state)
+
+
+@app.post("/api/tools/retry")
+def tools_retry():
+    from .media import ensure_ffmpeg, ffmpeg_state
+
+    if ffmpeg_state.get("state") != "downloading":
+        threading.Thread(target=ensure_ffmpeg, name="ffmpeg-get", daemon=True).start()
+    return {"ok": True}
+
+
 @app.get("/api/health")
 def health():
     from . import __version__
@@ -1069,8 +1096,8 @@ def health():
         application="GTA Clip Studio",
         version=__version__,
         app_dir=str(Path(APP_DIR).resolve()),  # the window only attaches to an engine from its own install
-        ffmpeg=bool(bundled("ffmpeg") or shutil.which("ffmpeg")),
-        ffprobe=bool(bundled("ffprobe") or shutil.which("ffprobe")),
+        ffmpeg=_tool_ok("ffmpeg"),
+        ffprobe=_tool_ok("ffprobe"),
         speech=importlib.util.find_spec("faster_whisper") is not None,
         director_model=os.environ.get("CLIPSTUDIO_DIRECTOR_MODEL", ""),
     )
@@ -2552,8 +2579,38 @@ def start_long(ident, body: LongRequest):
 
 # ---------------- AI boost settings ----------------
 class BoostRequest(BaseModel):
-    mode: Literal["off", "api", "claude", "codex", "gemini", "gemini_api", "local"] = "off"
+    mode: Literal["off", "api", "claude", "codex", "gemini", "gemini_api", "local", "compat"] = "off"
     key: str | None = Field(default=None, max_length=300)
+
+
+class CompatRequest(BaseModel):
+    """Any AI with an OpenAI-style API: which service, its address, model and (optional new) key."""
+    provider: str = Field(max_length=40)
+    base: str = Field(default="", max_length=300)
+    model: str = Field(default="", max_length=200)
+    key: str | None = Field(default=None, max_length=400)
+
+
+@app.post("/api/ai/compat")
+def ai_compat_save(body: CompatRequest):
+    from .boost import BoostError
+
+    try:
+        return _booster().save_compat(body.provider, body.base, body.model, body.key)
+    except BoostError as error:
+        raise HTTPException(400, str(error)) from error
+    except RuntimeError as error:  # Credential Manager refused
+        raise HTTPException(400, str(error)) from error
+
+
+@app.post("/api/ai/compat/models")
+def ai_compat_models(body: CompatRequest):
+    from .boost import BoostError
+
+    try:
+        return _booster().list_compat_models(body.provider, body.base, body.key)
+    except BoostError as error:
+        raise HTTPException(400, str(error)) from error
 
 
 class AiInstructions(BaseModel):
@@ -2682,6 +2739,23 @@ def live_window_seconds() -> int:
         return 60
 
 
+class StreamEnded(Exception):
+    """Keep clipping was asked for a stream that is no longer live: clip the past stream instead."""
+
+
+def _clip_ended_stream(ident, options, captions):
+    """Turn a live job whose stream already ended into a normal job over the whole past stream."""
+    job = store.get(ident)
+    store.update(
+        ident, live=None, status="queued", progress=0, title="Past stream",
+        message="This stream has ended, so we're clipping its best parts instead",
+        section=dict(hot=True, fallback=None),
+        auto_export=automatic_options(job.get("product_format") or "vertical", captions, job.get("recipe")),
+    )
+    job_warn(ident, "The stream had already ended, so MasterClip clipped the best parts of the past stream.")
+    analyze(ident, options)
+
+
 def _live_recorder(ident, options, folder):
     from .live import LiveRecorder
     from .sources import MediaError, choose_live_inputs, fetch_metadata, live_record_height, ytdlp_command
@@ -2691,7 +2765,9 @@ def _live_recorder(ident, options, folder):
         return LiveRecorder.from_file(fake, folder), "Test live stream", "Test streamer"
     meta = fetch_metadata(ytdlp_command(), options.source, folder, events[ident])
     if not meta.get("is_live"):
-        raise MediaError("This stream isn't live right now. Go back and pick a part of the past stream instead.")
+        if str(meta.get("live_status") or "") == "is_upcoming":
+            raise MediaError("This stream hasn't started yet. Try again once it's live.")
+        raise StreamEnded("The stream has ended.")
     if meta.get("id"):
         store.update(ident, live_video_id=str(meta["id"])[:40])  # YouTube chat needs the video id
     try:
@@ -2841,7 +2917,12 @@ def run_live(ident, options, captions):
     (folder / "transcript.json").write_text("[]", encoding="utf-8")
     try:
         store.update(ident, status="live", progress=0, message="Connecting to the live stream")
-        recorder, title, channel = _live_recorder(ident, options, folder)
+        try:
+            recorder, title, channel = _live_recorder(ident, options, folder)
+        except StreamEnded:
+            live_stops.pop(ident, None)
+            _clip_ended_stream(ident, options, captions)
+            return
         store.update(ident, title=title, channel=channel[:80], source_path=str(recorder.target))
         live_recorders[ident] = recorder
         recorder.start()

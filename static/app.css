@@ -665,6 +665,9 @@ kbd { font: 700 12px/1 "Segoe UI", system-ui, sans-serif; background: #fff; bord
 .pill.retrying { color: #9b3026; background: #fff0ec; }
 
 .ai-local { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 10px 0; }
+.ai-compat { display: grid; gap: 8px; margin: 10px 0; padding: 12px; border: 1px solid var(--line, #3334); border-radius: 10px; }
+.ai-compat .ai-field { display: grid; grid-template-columns: 110px 1fr; gap: 8px; align-items: center; }
+.ai-compat .ai-field input, .ai-compat .ai-field select { width: 100%; min-width: 0; }
 
 .queue-note { margin: 10px 0 0; padding: 10px 12px; border-radius: 12px; background: #fff6e5; border: 1px solid #f0d49a; font-size: 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 

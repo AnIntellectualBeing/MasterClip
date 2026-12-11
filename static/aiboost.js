@@ -1,5 +1,6 @@
 "use strict";
-/* AI boost picker on the template step: Off / Claude app / Codex app / Gemini app / Claude key / Gemini key.
+/* AI boost picker on the template step: Off / Claude app / Codex app / Gemini app / Claude key / Gemini key /
+   Local AI / Any AI (any service with an OpenAI-style API: ChatGPT, OpenRouter, Groq, DeepSeek, LM Studio…).
    "App" = the program is installed on this PC (the server checks the PATH, like a terminal does). */
 (function () {
   const $ = (s, r = document) => r.querySelector(s);
@@ -49,6 +50,7 @@
       local: "Uses Ollama on this PC: free, private, no key, nothing leaves your PC. Fast with a graphics card. Get it at ollama.com, then run: ollama pull llama3.2",
       api: s.has_key ? `Uses your Claude API key (ending ${s.key_hint}). Each video costs a few cents.` : "Paste your Claude API key.",
       gemini_api: s.has_gemini_key ? `Uses your Gemini API key (ending ${s.gemini_hint}). Google's free tier covers normal use.` : "Paste your Gemini API key (free at aistudio.google.com).",
+      compat: s.compat && s.mode === "compat" ? `Uses ${s.compat.name}${s.compat.model ? " · " + s.compat.model : ""}${s.compat.has_key ? ` (key ending ${s.compat.key_hint})` : ""}. Only what was said is sent, never the video.` : "Pick your AI service, paste its key, then Save & test.",
     }[shown];
     const state = $("#aiState");
     state.textContent = note || text;
@@ -67,7 +69,9 @@
     wanted = null; // a half-picked key mode must not stay selected when another button is clicked
     $("#aiKeyForm").hidden = true;
     if (mode !== "local") $("#aiLocalBox").hidden = true;
+    if (mode !== "compat") $("#aiCompatBox").hidden = true;
     if (mode === "local") { hidePath(); await openLocal(); return; }
+    if (mode === "compat") { hidePath(); openCompat(); return; }
     if (app && status && !status.installed[app]) { wanted = null; askPath(app); paint(INSTALL[app], "bad"); return; }
     hidePath();
     const keyMode = KEYS[mode];
@@ -88,6 +92,61 @@
       status = await CS().api("/api/ai", { method: "POST", body: { mode, key: $("#aiKey").value } });
       $("#aiKey").value = "";
       wanted = null;
+      paint();
+      test();
+    } catch (err) { paint(err.message, "bad"); }
+  });
+
+  // Any AI: one form for every OpenAI-style service.
+  function provider() { return ((status && status.providers) || []).find((p) => p.id === $("#aiProvider").value) || {}; }
+  function compatForm() {
+    const p = provider(), c = (status && status.compat) || {};
+    const same = c.provider === p.id;
+    $("#aiBaseRow").hidden = !(p.id === "custom" || p.id === "lmstudio");
+    if (!same || !$("#aiBase").value) $("#aiBase").value = same ? c.base : p.base || "";
+    $("#aiCKeyRow").hidden = !p.needs_key && p.id !== "custom";
+    $("#aiCKey").placeholder = same && c.has_key ? `Saved (ending ${c.key_hint}). Paste a new one to change it.` : p.needs_key ? "Paste your key" : "Key (only if your AI needs one)";
+    $("#aiKeyPage").textContent = p.key_page ? `Get a key at ${p.key_page}` : "";
+    if (!same) $("#aiModel").value = "";
+    $("#aiModels").innerHTML = "";
+  }
+  function openCompat() {
+    const box = $("#aiCompatBox"), select = $("#aiProvider");
+    if (!select.options.length) {
+      for (const p of status.providers || []) select.append(new Option(p.name, p.id));
+      select.addEventListener("change", compatForm);
+    }
+    const c = status.compat || {};
+    select.value = c.provider || "openai";
+    $("#aiBase").value = c.base || "";
+    $("#aiModel").value = c.model || "";
+    compatForm();
+    box.hidden = false;
+    paint(status.mode === "compat" ? null : "Pick your AI service, paste its key, then Save & test.", "muted");
+  }
+  function compatBody() {
+    return { provider: $("#aiProvider").value, base: $("#aiBase").value.trim(), model: $("#aiModel").value.trim(), key: $("#aiCKey").value.trim() || null };
+  }
+  $("#aiFindModels").addEventListener("click", async () => {
+    const btn = $("#aiFindModels");
+    btn.disabled = true;
+    paint("Asking the AI service for its models…", "muted");
+    try {
+      const r = await CS().api("/api/ai/compat/models", { method: "POST", body: compatBody() });
+      $("#aiModels").innerHTML = "";
+      for (const m of r.models) $("#aiModels").append(new Option(m, m));
+      if (!$("#aiModel").value && r.suggested) $("#aiModel").value = r.suggested;
+      paint(r.models.length ? `✓ ${r.models.length} models found. Click the Model box to see them${r.suggested ? `; we picked ${r.suggested}` : ""}.` : "No models listed. Type the model name yourself.", r.models.length ? "good" : "muted");
+    } catch (err) { paint(err.message, "bad"); }
+    btn.disabled = false;
+  });
+  $("#aiCompatBox").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    paint("Saving…", "muted");
+    try {
+      status = await CS().api("/api/ai/compat", { method: "POST", body: compatBody() });
+      $("#aiCKey").value = "";
+      $("#aiModel").value = (status.compat && status.compat.model) || "";
       paint();
       test();
     } catch (err) { paint(err.message, "bad"); }

@@ -7,6 +7,8 @@ Modes (the buyer chooses; default off):
   codex   - the Codex app already installed on this PC (`codex exec`)
   gemini  - the Gemini CLI already installed on this PC (`gemini -p`, free with a Google account)
   gemini_api - the buyer's own Gemini API key from aistudio.google.com (free tier), in Credential Manager
+  compat  - any other AI with an OpenAI-style API: ChatGPT (OpenAI), OpenRouter, Groq, DeepSeek, Mistral,
+            xAI Grok, Together, LM Studio on this PC, or any address the buyer types (key in Credential Manager)
 
 "Installed" = the program is on this PC's PATH (shutil.which), the same way a terminal finds it.
 Antigravity is an editor without a command another app can call, so it can't be used here; its
@@ -28,7 +30,7 @@ from pathlib import Path
 
 from . import files, vault
 
-MODES = ("off", "api", "claude", "codex", "gemini", "gemini_api", "local")
+MODES = ("off", "api", "claude", "codex", "gemini", "gemini_api", "local", "compat")
 OLLAMA = "http://127.0.0.1:11434"
 KEY_NAME = "anthropic_api_key"
 GEMINI_KEY_NAME = "gemini_api_key"
@@ -279,6 +281,142 @@ def _ask_gemini_api(prompt: str, key: str, session=None, system: str = SYSTEM) -
         return "".join(p.get("text", "") for p in parts)
     except (ValueError, KeyError, IndexError, TypeError) as error:
         raise BoostError("Gemini's answer was empty. The normal picker was used.") from error
+
+
+# ---------------- any AI with an OpenAI-style API ----------------
+# id: (name shown, address, where to get a key, key needed, models to prefer, in order)
+PROVIDERS = {
+    "openai": ("ChatGPT (OpenAI)", "https://api.openai.com/v1", "platform.openai.com/api-keys", True,
+               ("gpt-5-mini", "gpt-5.1-mini", "gpt-4.1-mini", "gpt-4o-mini", "gpt-5", "gpt-4.1", "gpt-4o")),
+    "openrouter": ("OpenRouter (hundreds of AIs, some free)", "https://openrouter.ai/api/v1", "openrouter.ai/keys", True,
+                   ("openrouter/auto", "google/gemini-2.5-flash", "meta-llama/llama-3.3-70b-instruct:free")),
+    "groq": ("Groq (fast, free tier)", "https://api.groq.com/openai/v1", "console.groq.com/keys", True,
+             ("llama-3.3-70b-versatile", "openai/gpt-oss-120b", "llama-3.1-8b-instant")),
+    "deepseek": ("DeepSeek", "https://api.deepseek.com/v1", "platform.deepseek.com/api_keys", True,
+                 ("deepseek-chat",)),
+    "mistral": ("Mistral", "https://api.mistral.ai/v1", "console.mistral.ai/api-keys", True,
+                ("mistral-small-latest", "mistral-medium-latest", "mistral-large-latest")),
+    "xai": ("Grok (xAI)", "https://api.x.ai/v1", "console.x.ai", True,
+            ("grok-4-fast", "grok-3-mini", "grok-4", "grok-3")),
+    "together": ("Together AI", "https://api.together.xyz/v1", "api.together.ai/settings/api-keys", True,
+                 ("meta-llama/Llama-3.3-70B-Instruct-Turbo",)),
+    "lmstudio": ("LM Studio (on this PC, free)", "http://127.0.0.1:1234/v1", "lmstudio.ai", False, ()),
+    "custom": ("Other (type the address)", "", "", False, ()),
+}
+_CHATTY = re.compile(r"(embed|whisper|tts|audio|image|dall-e|moderation|realtime|transcribe|search|rerank|guard|vision-only)", re.I)
+
+
+def compat_key_name(provider: str) -> str:
+    return f"ai_key_{provider}"
+
+
+def check_base_url(url: str) -> str:
+    """https anywhere, or plain http only to this PC (LM Studio, llama.cpp, vLLM on localhost)."""
+    from urllib.parse import urlparse
+
+    url = str(url or "").strip().rstrip("/")
+    parts = urlparse(url)
+    local = parts.hostname in ("127.0.0.1", "localhost", "::1")
+    if parts.scheme not in ("http", "https") or not parts.hostname or (parts.scheme == "http" and not local):
+        raise BoostError("Type the AI's address, like https://api.example.com/v1 (http:// only works for this PC).")
+    for tail in ("/chat/completions", "/completions"):
+        if url.endswith(tail):
+            url = url[: -len(tail)]
+    return url
+
+
+def _compat_headers(key: str | None, base: str) -> dict:
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    if "openrouter.ai" in base:
+        headers["X-Title"] = "MasterClip"
+    return headers
+
+
+def _compat_error(reply, name: str) -> BoostError:
+    code = reply.status_code
+    try:
+        detail = reply.json().get("error")
+        detail = detail.get("message") if isinstance(detail, dict) else detail
+    except Exception:  # noqa: BLE001
+        detail = ""
+    detail = " ".join(str(detail or "").split())[:160]
+    if code in (401, 403):
+        return BoostError(f"{name} didn't accept that API key.")
+    if code == 402:
+        return BoostError(f"{name} says your account has no credit left. Add credit, or pick a free AI.")
+    if code == 404:
+        return BoostError(f"{name} doesn't know that model. Press Find models and pick one from the list.")
+    if code == 429:
+        return BoostError(f"{name} says slow down (rate or free limit reached). The normal picker was used.")
+    return BoostError(f"{name} had a problem ({code}{': ' + detail if detail else ''}). The normal picker was used.")
+
+
+def compat_models(base: str, key: str | None, session=None) -> list[str]:
+    """The model names the AI service offers (GET /models), chat models only."""
+    import requests
+
+    session = session or requests
+    try:
+        reply = session.get(f"{base}/models", headers=_compat_headers(key, base), timeout=20)
+    except requests.RequestException as error:
+        raise BoostError("Couldn't reach that AI. Check the address and your internet.") from error
+    if reply.status_code >= 400:
+        raise _compat_error(reply, "That AI")
+    try:
+        rows = reply.json()
+        rows = rows.get("data", rows.get("models", [])) if isinstance(rows, dict) else rows
+        names = [str(r.get("id") or r.get("name")) if isinstance(r, dict) else str(r) for r in rows or []]
+    except Exception as error:  # noqa: BLE001
+        raise BoostError("That AI's model list wasn't readable. Type the model name yourself.") from error
+    return sorted({n for n in names if n and n != "None" and not _CHATTY.search(n)})
+
+
+def pick_model(models: list[str], prefer=()) -> str:
+    for want in prefer:  # in order of preference: the exact name, else a dated version of it
+        if want in models:
+            return want
+        hit = next((m for m in sorted(models, reverse=True) if m.startswith(want)), None)
+        if hit:
+            return hit
+    return models[0] if models else ""
+
+
+_JSON_HINT = ('\n\nAnswer with JSON only, exactly like: {"moments": [{"id": "m1", "score": 8, "title": "short funny title"}]}')
+
+
+def _ask_compat(prompt: str, base: str, key: str | None, model: str, name: str = "The AI", session=None,
+                system: str = SYSTEM) -> object:
+    import requests
+
+    session = session or requests
+    if not model:
+        raise BoostError(f"Pick which {name} model to use (press Find models).")
+    body = {"model": model, "messages": [{"role": "system", "content": system},
+                                          {"role": "user", "content": prompt + _JSON_HINT}],
+            "response_format": {"type": "json_object"}}
+    reply = None
+    for attempt in range(2):
+        try:
+            reply = session.post(f"{base}/chat/completions", headers=_compat_headers(key, base), json=dict(body), timeout=180)
+        except requests.RequestException as error:
+            raise BoostError(f"Couldn't reach {name}. Check your internet (or that the AI app is running).") from error
+        # Some services don't support JSON mode: ask again without it, the prompt already asks for JSON.
+        if reply.status_code in (400, 422) and attempt == 0 and "response_format" in reply.text:
+            body.pop("response_format", None)
+            continue
+        break
+    if reply.status_code >= 400:
+        raise _compat_error(reply, name)
+    try:
+        message = reply.json()["choices"][0]["message"]
+        content = message.get("content")
+        if isinstance(content, list):  # some services send parts
+            content = "".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+        return content or ""
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+        raise BoostError(f"{name}'s answer was empty. The normal picker was used.") from error
 
 
 LOCAL_MODEL = "qwen2.5:3b"  # ~2 GB, good at short JSON answers, runs on most PCs
@@ -564,11 +702,62 @@ class Booster:
                           "local": _has("ollama") or bool(models)},
             "local_models": models,
             "paths": {name: _safe_find(name) for name in ("claude", "codex", "gemini")},
+            "compat": self.compat_status(),
+            "providers": [{"id": k, "name": v[0], "base": v[1], "key_page": v[2], "needs_key": v[3]}
+                          for k, v in PROVIDERS.items()],
         }
+
+    # ---- any AI (OpenAI-style API) ----
+    def compat_settings(self) -> dict:
+        data = self._data().get("compat")
+        data = data if isinstance(data, dict) else {}
+        provider = data.get("provider") if data.get("provider") in PROVIDERS else "openai"
+        base = str(data.get("base") or PROVIDERS[provider][1])
+        return {"provider": provider, "base": base, "model": str(data.get("model") or "")}
+
+    def compat_status(self) -> dict:
+        c = self.compat_settings()
+        key = vault.get(compat_key_name(c["provider"]))
+        name, _, page, needs_key, _ = PROVIDERS[c["provider"]]
+        return {**c, "name": name, "has_key": bool(key), "key_hint": vault.hint(key), "needs_key": needs_key,
+                "key_page": page}
+
+    def save_compat(self, provider: str, base: str = "", model: str = "", key: str | None = None) -> dict:
+        """Remember which AI service, its address, model and key; then turn Any AI on."""
+        if provider not in PROVIDERS:
+            raise BoostError("Pick an AI service from the list.")
+        name, default_base, _, needs_key, prefer = PROVIDERS[provider]
+        base = check_base_url(base or default_base)
+        if key:
+            key = key.strip()
+            if len(key) < 8 or any(ch.isspace() for ch in key):
+                raise BoostError("That doesn't look like an API key. Copy the whole key again.")
+            vault.put(compat_key_name(provider), key)
+        stored = vault.get(compat_key_name(provider))
+        if needs_key and not stored:
+            raise BoostError(f"Paste your {name} API key first.")
+        model = str(model or "").strip()[:200]
+        if not model:
+            model = pick_model(compat_models(base, stored), prefer)
+            if not model:
+                raise BoostError(f"{name} didn't list any models. Type the model name yourself.")
+        self._store(mode="compat", compat={"provider": provider, "base": base, "model": model})
+        return self.status()
+
+    def list_compat_models(self, provider: str, base: str = "", key: str | None = None) -> dict:
+        if provider not in PROVIDERS:
+            raise BoostError("Pick an AI service from the list.")
+        base = check_base_url(base or PROVIDERS[provider][1])
+        key = (key or "").strip() or vault.get(compat_key_name(provider))
+        models = compat_models(base, key)
+        return {"models": models, "suggested": pick_model(models, PROVIDERS[provider][4])}
 
     def save(self, mode: str, key: str | None = None) -> dict:
         if mode not in MODES:
-            raise BoostError("Pick Off, Claude, Codex, Gemini or Local AI.")
+            raise BoostError("Pick Off, Claude, Codex, Gemini, Any AI or Local AI.")
+        if mode == "compat":
+            c = self.compat_settings()
+            return self.save_compat(c["provider"], c["base"], c["model"], key)
         if key:
             key = key.strip()
             if mode == "gemini_api":
@@ -590,7 +779,9 @@ class Booster:
     def forget_key(self):
         vault.delete(KEY_NAME)
         vault.delete(GEMINI_KEY_NAME)
-        if self.settings()["mode"] in ("api", "gemini_api"):
+        for provider in PROVIDERS:
+            vault.delete(compat_key_name(provider))
+        if self.settings()["mode"] in ("api", "gemini_api", "compat"):
             self._store(mode="off")
 
     def ask(self, prompt: str) -> object:
@@ -617,6 +808,12 @@ class Booster:
             if not key:
                 raise BoostError("Paste your Gemini API key in AI boost.")
             return _ask_gemini_api(prompt, key, system=system)
+        if mode == "compat":
+            c = self.compat_status()
+            key = vault.get(compat_key_name(c["provider"]))
+            if c["needs_key"] and not key:
+                raise BoostError(f"Paste your {c['name']} API key in AI boost.")
+            return _ask_compat(prompt, c["base"], key, c["model"], c["name"].split(" (")[0], system=system)
         raise BoostError("AI boost is off.")
 
     @property
